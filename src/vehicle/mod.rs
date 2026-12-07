@@ -170,6 +170,11 @@ const SHAKE_HIT: f32 = 0.45;
 const SHAKE_RUMBLE: f32 = 0.09;
 const HIT_SFX_COOLDOWN_S: f32 = 0.28;
 const ENGINE_BASE_HZ: f32 = 78.0;
+/// Handbrake (Space): speed cap + steer boost for arcade slides.
+const HANDBRAKE_FWD_CAP: f32 = MAX_SPEED * 0.52;
+const HANDBRAKE_REV_CAP: f32 = MAX_SPEED * 0.22;
+const HANDBRAKE_DECEL: f32 = 38.0;
+const HANDBRAKE_STEER: f32 = 1.85;
 
 pub(crate) fn spawn_vehicle(
     mut commands: Commands,
@@ -420,6 +425,7 @@ fn drive_vehicle(
     } else {
         0.0
     };
+    let handbrake = keys.pressed(KeyCode::Space);
 
     state.speed += throttle * ACCEL * dt;
     state.speed -= brake * BRAKE * dt;
@@ -431,16 +437,18 @@ fn drive_vehicle(
         }
     }
     state.speed = state.speed.clamp(-MAX_SPEED * 0.4, MAX_SPEED);
+    state.speed = apply_handbrake_speed(state.speed, handbrake, dt);
 
     let steer_scale = (state.speed.abs() / MAX_SPEED).clamp(0.15, 1.0);
-    state.yaw += steer * STEER_RATE * steer_scale * dt;
+    let steer_mul = handbrake_steer_mul(handbrake);
+    state.yaw += steer * STEER_RATE * steer_scale * steer_mul * dt;
     *rotation = Rotation::from(Quat::from_rotation_y(state.yaw));
 
     let forward = Vec3::new(state.yaw.sin(), 0.0, state.yaw.cos());
     let mut desired = forward * state.speed;
 
-    // Strip velocity that pushes into walls. Without this, absolute velocity writes
-    // every frame defeat the solver → tunneling → fall under the map.
+    // Strip velocity that pushes into walls / NPCs. Horizontal contacts also feed
+    // camera shake (buildings + traffic share this path).
     let mut hit_wall = false;
     for contacts in collisions.collisions_with_entity(entity) {
         if !contacts.during_current_frame {
@@ -471,6 +479,28 @@ fn drive_vehicle(
     let y = lin_vel.y;
     lin_vel.0 = desired;
     lin_vel.y = y;
+}
+
+pub(crate) fn apply_handbrake_speed(speed: f32, handbrake: bool, dt: f32) -> f32 {
+    if !handbrake {
+        return speed;
+    }
+    let sign = speed.signum();
+    let mag = (speed.abs() - HANDBRAKE_DECEL * dt).max(0.0);
+    let capped = if sign >= 0.0 {
+        mag.min(HANDBRAKE_FWD_CAP)
+    } else {
+        mag.min(HANDBRAKE_REV_CAP)
+    };
+    capped * sign
+}
+
+pub(crate) fn handbrake_steer_mul(handbrake: bool) -> f32 {
+    if handbrake {
+        HANDBRAKE_STEER
+    } else {
+        1.0
+    }
 }
 
 /// Idle floor when moving/throttling; silent when parked without gas.
@@ -688,5 +718,13 @@ mod tests {
     fn engine_speed_scales() {
         assert!(engine_speed(0.0, 0.0) < engine_speed(1.0, 1.0));
         assert!((engine_speed(0.0, 0.0) - 0.85).abs() < 1e-5);
+    }
+
+    #[test]
+    fn handbrake_caps_and_boosts_steer() {
+        assert!(handbrake_steer_mul(true) > handbrake_steer_mul(false));
+        let fast = apply_handbrake_speed(MAX_SPEED, true, 1.0 / 60.0);
+        assert!(fast <= HANDBRAKE_FWD_CAP + 1e-3);
+        assert!(apply_handbrake_speed(5.0, false, 0.1) > apply_handbrake_speed(5.0, true, 0.1));
     }
 }

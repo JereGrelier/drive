@@ -227,8 +227,9 @@ Drive — native OSM / procedural driving
 Map: default = infinite procedural · --size N = finite half-extent · GeoJSON · --overpass
 Proc: --seed N · --size meters (finite window)
 
-Controls: WASD / arrows · R soft-reset on road · minimap: scroll/+/- zoom, Reset or 0
+Controls: WASD / arrows · Space handbrake · R soft-reset on road · minimap: scroll/+/- zoom, Reset or 0
 Objective: orange waypoint on map · reach for next checkpoint (HUD: distance · time)
+Traffic: NPCs hop junctions · slow for the player ahead
 Camera: C cycle (Shift+C back) · Chase · Hood · Cockpit · Top-down · Cinematic
 Sky: procedural skybox + volumetric clouds/mist (follow weather)
 Weather: M cycle · 1 clear · 2 cloudy · 3 rain · 4 fog

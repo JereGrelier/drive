@@ -25,14 +25,14 @@ Prefer `cargo test -q <filter>` while iterating. Full suite ~60 tests.
 | `src/main.rs` | CLI map resolve, plugin wiring |
 | `src/osm/` | parse / Overpass / **procgen** / **terrain** / **roads** (pose helpers) |
 | `src/world/` | chunk stream, meshes, colliders, `driveability` |
-| `src/vehicle/` | player + camera modes + shake + soft-reset + engine/hit audio |
+| `src/vehicle/` | player + camera + handbrake + soft-reset + engine/hit audio |
 | `src/objective/` | road waypoint loop (marker + HUD distance/time) |
-| `src/traffic/` | NPC paths from roads |
+| `src/traffic/` | NPC paths, junction hops, yield to player |
 | `src/style/` | Palette + procedural textures |
 | `src/hud/`, `minimap/`, `weather/`, `lights/`, `atmosphere/` | UI / env |
 | `assets/fonts/` | Noto Sans (UI middots/symbols) |
 
-Human docs: `README.md`. Changelog: `CHANGELOG.md`. Keep this file short; link out for depth.
+Human docs: `README.md`. Design: `GDD.md` (living). Changelog: `CHANGELOG.md`. Keep this file short; link out for depth.
 
 ## Stack invariants
 

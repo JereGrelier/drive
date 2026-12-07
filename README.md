@@ -39,6 +39,7 @@ cargo run --release -- --lat 45.764 --lon 4.8357 --radius 400
 | Input | Action |
 |-------|--------|
 | WASD / arrows | Drive |
+| Space | Handbrake (slow + tighter steer) |
 | R | Soft-reset onto nearest road (aligned yaw) |
 | C / Shift+C | Cycle camera (Chase → Hood → Cockpit → Top-down → Cinematic) |
 | M / 1–4 | Weather cycle / clear / cloudy / rain / fog |
@@ -58,6 +59,10 @@ GitHub Releases ship prebuilt archives (`Linux x86_64`, `macOS aarch64`, `Window
 ```
 
 Tag `vX.Y.Z` must match `version` in `Cargo.toml`; CI builds and attaches the archives automatically.
+
+## Design
+
+Living game design doc: [`GDD.md`](GDD.md) (pillars, loop, anti-goals, next sprint).
 
 ## Development
 

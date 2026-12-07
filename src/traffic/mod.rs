@@ -3,6 +3,7 @@
 //! Called from: `src/main.rs` via `TrafficPlugin`.
 //! Infinite proc: roads from `generate_chunk` near the player; finite: MapData roads.
 //! User: trafic qui se régénère selon la position du joueur.
+//! P1: junction hops (no pointless U-turns) + yield to the player car.
 
 use avian3d::prelude::*;
 use bevy::prelude::*;
@@ -10,14 +11,15 @@ use bevy::prelude::*;
 use crate::osm::parse::MapFeature;
 use crate::osm::{chunk_size_m, generate_chunk, FeatureKind, MapData};
 use crate::style::Palette;
-use crate::vehicle::{PlayerCar, CAR_CLEARANCE};
+use crate::vehicle::{CarState, PlayerCar, CAR_CLEARANCE};
 use crate::world::{MapDataResource, ProcStream};
 
 pub struct TrafficPlugin;
 
 impl Plugin for TrafficPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, setup_traffic.after(crate::vehicle::spawn_vehicle))
+        app.init_resource::<TrafficNetwork>()
+            .add_systems(Startup, setup_traffic.after(crate::vehicle::spawn_vehicle))
             .add_systems(
                 Update,
                 stream_traffic
@@ -29,6 +31,12 @@ impl Plugin for TrafficPlugin {
                 drive_npc_traffic.before(PhysicsSet::StepSimulation),
             );
     }
+}
+
+/// Local road graph snapshot for junction hops (refreshed with streaming).
+#[derive(Resource, Default, Clone)]
+struct TrafficNetwork {
+    paths: Vec<RoadPath>,
 }
 
 #[derive(Component)]
@@ -52,6 +60,7 @@ struct TrafficAssets {
     wheel: Handle<Mesh>,
 }
 
+#[derive(Clone)]
 struct RoadPath {
     points: Vec<Vec2>,
     /// Suggested cruise speed (m/s).
@@ -66,6 +75,12 @@ const SPAWN_MIN_M: f32 = 45.0;
 const SPAWN_MAX_M: f32 = 240.0;
 const STREAM_INTERVAL_S: f32 = 0.8;
 const PATH_CHUNK_RADIUS: i32 = 2;
+/// Snap tolerance when matching polyline endpoints at junctions.
+const JOIN_M: f32 = 2.8;
+/// Reject continuations that reverse harder than this (dot with incoming).
+const U_TURN_DOT: f32 = -0.35;
+const PLAYER_YIELD_STOP_M: f32 = 7.0;
+const PLAYER_YIELD_SLOW_M: f32 = 20.0;
 
 fn setup_traffic(
     mut commands: Commands,
@@ -73,6 +88,7 @@ fn setup_traffic(
     palette: Res<Palette>,
     map: Res<MapDataResource>,
     stream: Option<Res<ProcStream>>,
+    mut network: ResMut<TrafficNetwork>,
 ) {
     let assets = TrafficAssets {
         body: meshes.add(Cuboid::new(1.85, 0.55, 4.0)),
@@ -87,6 +103,7 @@ fn setup_traffic(
     } else {
         collect_road_paths(&map.0)
     };
+    network.paths = paths.clone();
 
     let slots = plan_spawns(&paths, origin, &[], MAX_NPCS, true);
     for (i, slot) in slots.into_iter().enumerate() {
@@ -110,6 +127,7 @@ fn stream_traffic(
     palette: Res<Palette>,
     map: Res<MapDataResource>,
     stream: Option<Res<ProcStream>>,
+    mut network: ResMut<TrafficNetwork>,
     player: Query<&Transform, With<PlayerCar>>,
     npcs: Query<(Entity, &Transform), With<NpcCar>>,
     mut cooldown: Local<f32>,
@@ -138,16 +156,14 @@ fn stream_traffic(
         }
     }
 
-    if alive >= MAX_NPCS {
-        return;
-    }
-
     let paths = if let Some(stream) = stream.as_deref() {
         paths_around(stream.seed, origin, PATH_CHUNK_RADIUS)
     } else {
         collect_road_paths(&map.0)
     };
-    if paths.is_empty() {
+    network.paths = paths.clone();
+
+    if alive >= MAX_NPCS || paths.is_empty() {
         return;
     }
 
@@ -275,12 +291,60 @@ fn collect_road_paths_from_features(features: &[MapFeature]) -> Vec<RoadPath> {
             speed: highway_cruise(highway.as_str()),
         });
     }
+    let paths = split_at_shared_endpoints(paths);
+    let mut paths: Vec<RoadPath> = paths
+        .into_iter()
+        .filter(|p| {
+            let len: f32 = p.points.windows(2).map(|w| (w[1] - w[0]).length()).sum();
+            len >= 18.0 && p.points.len() >= 2
+        })
+        .collect();
     paths.sort_by(|a, b| {
         let la: f32 = a.points.windows(2).map(|w| (w[1] - w[0]).length()).sum();
         let lb: f32 = b.points.windows(2).map(|w| (w[1] - w[0]).length()).sum();
         lb.total_cmp(&la)
     });
     paths
+}
+
+fn endpoint_key(p: Vec2) -> (i32, i32) {
+    ((p.x / 0.5).round() as i32, (p.y / 0.5).round() as i32)
+}
+
+/// Split polylines where an intermediate vertex coincides with another road endpoint.
+fn split_at_shared_endpoints(paths: Vec<RoadPath>) -> Vec<RoadPath> {
+    let mut endpoint_keys = std::collections::HashSet::new();
+    for path in &paths {
+        if let (Some(a), Some(b)) = (path.points.first(), path.points.last()) {
+            endpoint_keys.insert(endpoint_key(*a));
+            endpoint_keys.insert(endpoint_key(*b));
+        }
+    }
+
+    let mut out = Vec::new();
+    for path in paths {
+        let mut start = 0usize;
+        for i in 1..path.points.len().saturating_sub(1) {
+            if endpoint_keys.contains(&endpoint_key(path.points[i])) {
+                let slice = path.points[start..=i].to_vec();
+                if slice.len() >= 2 {
+                    out.push(RoadPath {
+                        points: slice,
+                        speed: path.speed,
+                    });
+                }
+                start = i;
+            }
+        }
+        let slice = path.points[start..].to_vec();
+        if slice.len() >= 2 {
+            out.push(RoadPath {
+                points: slice,
+                speed: path.speed,
+            });
+        }
+    }
+    out
 }
 
 fn highway_cruise(highway: &str) -> f32 {
@@ -386,6 +450,8 @@ fn sample_path(points: &[Vec2], seg: usize, t: f32, dir: f32, lane: f32) -> (Vec
 
 fn drive_npc_traffic(
     time: Res<Time>,
+    network: Res<TrafficNetwork>,
+    player: Query<(&Transform, &CarState), With<PlayerCar>>,
     mut q: Query<(
         Entity,
         &mut NpcCar,
@@ -395,6 +461,11 @@ fn drive_npc_traffic(
     )>,
 ) {
     let dt = time.delta_secs().max(1e-4);
+    let player_pose = player.get_single().ok().map(|(tf, state)| {
+        let pos = Vec2::new(tf.translation.x, tf.translation.z);
+        let fwd = Vec2::new(state.yaw.sin(), state.yaw.cos());
+        (pos, fwd)
+    });
 
     let others: Vec<(u64, Vec2, Vec2)> = q
         .iter()
@@ -411,25 +482,58 @@ fn drive_npc_traffic(
         let self_id = entity.to_bits();
         let self_pos = Vec2::new(pos.x, pos.z);
         let (_, self_fwd) = sample_path(&npc.points, npc.seg, npc.t, npc.dir, npc.lane);
-        let speed = cruise_with_gaps(self_pos, self_fwd, npc.cruise, self_id, &others);
+        let speed = cruise_with_gaps(
+            self_pos,
+            self_fwd,
+            npc.cruise,
+            self_id,
+            &others,
+            player_pose,
+        );
 
         let dist = speed * dt;
         let mut seg = npc.seg;
         let mut t = npc.t;
         let mut dir = npc.dir;
-        advance_along_path(&npc.points, &mut seg, &mut t, &mut dir, dist);
+        let bounced = advance_along_path(&npc.points, &mut seg, &mut t, &mut dir, dist);
+        if bounced {
+            let at = if dir < 0.0 {
+                *npc.points.last().unwrap_or(&self_pos)
+            } else {
+                *npc.points.first().unwrap_or(&self_pos)
+            };
+            // After a bounce, `dir` already flipped; incoming was opposite to new dir.
+            let incoming = -sample_path(&npc.points, seg, t, dir, 0.0).1;
+            if let Some(next) =
+                pick_continuation(at, incoming, &npc.points, &network.paths, self_id)
+            {
+                npc.points = next.points;
+                npc.seg = next.seg;
+                npc.t = next.t;
+                npc.dir = next.dir;
+                npc.cruise = next.cruise;
+                seg = npc.seg;
+                t = npc.t;
+                dir = npc.dir;
+            }
+        }
         npc.seg = seg;
         npc.t = t;
         npc.dir = dir;
         npc.lane = LANE_OFFSET * dir.signum();
 
         let (xz, tangent) = sample_path(&npc.points, seg, t, dir, npc.lane);
-        let blocked = others.iter().any(|(oid, op, _)| {
+        let mut blocked = others.iter().any(|(oid, op, _)| {
             *oid != self_id
                 && op.distance(xz) < 4.2
                 && op.distance(self_pos) > 0.05
                 && (*op - self_pos).normalize_or_zero().dot(tangent) > 0.1
         });
+        if let Some((pp, _)) = player_pose {
+            if pp.distance(xz) < 5.0 && (pp - self_pos).normalize_or_zero().dot(tangent) > 0.05 {
+                blocked = true;
+            }
+        }
         let yaw = tangent.x.atan2(tangent.y);
         *rotation = Rotation::from(Quat::from_rotation_y(yaw));
 
@@ -449,12 +553,107 @@ fn drive_npc_traffic(
     }
 }
 
+struct PathHop {
+    points: Vec<Vec2>,
+    dir: f32,
+    seg: usize,
+    t: f32,
+    cruise: f32,
+}
+
+/// Prefer a forward-aligned adjoining polyline over U-turning on the same road.
+fn pick_continuation(
+    at: Vec2,
+    incoming: Vec2,
+    current: &[Vec2],
+    network: &[RoadPath],
+    salt: u64,
+) -> Option<PathHop> {
+    let mut cands: Vec<(f32, PathHop)> = Vec::new();
+    for path in network {
+        if path.points.len() < 2 {
+            continue;
+        }
+        let same_geom = path_same_as(current, &path.points);
+        let n = path.points.len();
+
+        if path.points[0].distance(at) <= JOIN_M {
+            let out = (path.points[1] - path.points[0]).normalize_or_zero();
+            let align = out.dot(incoming);
+            if align > U_TURN_DOT && !(same_geom && align < 0.2) {
+                cands.push((
+                    align,
+                    PathHop {
+                        points: path.points.clone(),
+                        dir: 1.0,
+                        seg: 0,
+                        t: 0.0,
+                        cruise: path.speed,
+                    },
+                ));
+            }
+        }
+        if path.points[n - 1].distance(at) <= JOIN_M {
+            let out = (path.points[n - 2] - path.points[n - 1]).normalize_or_zero();
+            let align = out.dot(incoming);
+            if align > U_TURN_DOT && !(same_geom && align < 0.2) {
+                cands.push((
+                    align,
+                    PathHop {
+                        points: path.points.clone(),
+                        dir: -1.0,
+                        seg: n - 2,
+                        t: 1.0,
+                        cruise: path.speed,
+                    },
+                ));
+            }
+        }
+    }
+    if cands.is_empty() {
+        return None;
+    }
+    cands.sort_by(|a, b| {
+        b.0.total_cmp(&a.0)
+            .then(a.1.points.len().cmp(&b.1.points.len()))
+            .then(
+                a.1.points
+                    .first()
+                    .map(|p| p.x.to_bits())
+                    .cmp(&b.1.points.first().map(|p| p.x.to_bits())),
+            )
+    });
+    // Prefer the best-aligned; break ties with salt among near-equal tops.
+    let best = cands[0].0;
+    let top: Vec<_> = cands
+        .into_iter()
+        .filter(|(a, _)| *a >= best - 0.08)
+        .map(|(_, hop)| hop)
+        .collect();
+    let idx = (salt as usize).wrapping_mul(2654435761) % top.len().max(1);
+    top.into_iter().nth(idx)
+}
+
+fn path_same_as(a: &[Vec2], b: &[Vec2]) -> bool {
+    if a.len() != b.len() || a.is_empty() {
+        return false;
+    }
+    let forward = a.iter().zip(b.iter()).all(|(p, q)| p.distance(*q) < JOIN_M);
+    if forward {
+        return true;
+    }
+    a.iter()
+        .zip(b.iter().rev())
+        .all(|(p, q)| p.distance(*q) < JOIN_M)
+}
+
 fn cruise_with_gaps(
     self_pos: Vec2,
     self_fwd: Vec2,
     cruise: f32,
     self_id: u64,
     others: &[(u64, Vec2, Vec2)],
+    player: Option<(Vec2, Vec2)>,
 ) -> f32 {
     let mut speed = cruise;
     for &(oid, op, ofwd) in others {
@@ -483,12 +682,36 @@ fn cruise_with_gaps(
             speed = speed.min(cruise * (dist / 9.0).clamp(0.0, 0.4));
         }
     }
+
+    if let Some((pp, _)) = player {
+        let delta = pp - self_pos;
+        let dist = delta.length();
+        if dist < 0.5 {
+            return 0.0;
+        }
+        let ahead = delta.normalize_or_zero().dot(self_fwd);
+        if ahead > 0.2 && dist < PLAYER_YIELD_SLOW_M {
+            if dist <= PLAYER_YIELD_STOP_M {
+                speed = 0.0;
+            } else {
+                let span = PLAYER_YIELD_SLOW_M - PLAYER_YIELD_STOP_M;
+                speed = speed.min(cruise * ((dist - PLAYER_YIELD_STOP_M) / span).clamp(0.0, 1.0));
+            }
+        }
+    }
     speed
 }
 
-fn advance_along_path(points: &[Vec2], seg: &mut usize, t: &mut f32, dir: &mut f32, mut dist: f32) {
+/// Advance along the polyline. Returns `true` if travel bounced at an endpoint.
+fn advance_along_path(
+    points: &[Vec2],
+    seg: &mut usize,
+    t: &mut f32,
+    dir: &mut f32,
+    mut dist: f32,
+) -> bool {
     if points.len() < 2 || dist <= 0.0 {
-        return;
+        return false;
     }
     let last = points.len() - 2;
     let mut guard = 0;
@@ -503,12 +726,14 @@ fn advance_along_path(points: &[Vec2], seg: &mut usize, t: &mut f32, dir: &mut f
             let remain = (1.0 - *t) * seg_len;
             if dist < remain {
                 *t += dist / seg_len;
-                return;
+                return false;
             }
             dist -= remain;
             if *seg >= last {
                 *dir = -1.0;
                 *t = 1.0;
+                // Stop on the tip so junction hop can fire before reversing travel.
+                return true;
             } else {
                 *seg += 1;
                 *t = 0.0;
@@ -517,18 +742,20 @@ fn advance_along_path(points: &[Vec2], seg: &mut usize, t: &mut f32, dir: &mut f
             let remain = *t * seg_len;
             if dist < remain {
                 *t -= dist / seg_len;
-                return;
+                return false;
             }
             dist -= remain;
             if *seg == 0 {
                 *dir = 1.0;
                 *t = 0.0;
+                return true;
             } else {
                 *seg -= 1;
                 *t = 1.0;
             }
         }
     }
+    false
 }
 
 #[cfg(test)]
@@ -541,7 +768,8 @@ mod tests {
         let mut seg = 0usize;
         let mut t = 0.0f32;
         let mut dir = 1.0f32;
-        advance_along_path(&pts, &mut seg, &mut t, &mut dir, 12.0);
+        let bounced = advance_along_path(&pts, &mut seg, &mut t, &mut dir, 12.0);
+        assert!(bounced);
         assert!(dir < 0.0, "should reverse after overshooting end");
     }
 
@@ -559,7 +787,7 @@ mod tests {
         let me = Vec2::ZERO;
         let fwd = Vec2::Y;
         let others = [(2, Vec2::new(0.0, 4.0), Vec2::Y)];
-        assert_eq!(cruise_with_gaps(me, fwd, 10.0, 1, &others), 0.0);
+        assert_eq!(cruise_with_gaps(me, fwd, 10.0, 1, &others, None), 0.0);
     }
 
     #[test]
@@ -567,10 +795,72 @@ mod tests {
         let me = Vec2::ZERO;
         let fwd = Vec2::Y;
         let others = [(1, Vec2::new(3.0, 3.0), Vec2::X)];
-        let slow = cruise_with_gaps(me, fwd, 10.0, 9, &others);
-        let prio = cruise_with_gaps(me, fwd, 10.0, 0, &others);
+        let slow = cruise_with_gaps(me, fwd, 10.0, 9, &others, None);
+        let prio = cruise_with_gaps(me, fwd, 10.0, 0, &others, None);
         assert!(slow < prio);
         assert!(slow < 10.0);
+    }
+
+    #[test]
+    fn yields_to_player_ahead() {
+        let me = Vec2::ZERO;
+        let fwd = Vec2::Y;
+        let player = Some((Vec2::new(0.0, 5.0), Vec2::Y));
+        assert_eq!(cruise_with_gaps(me, fwd, 12.0, 1, &[], player), 0.0);
+        let far = Some((Vec2::new(0.0, 15.0), Vec2::Y));
+        let slowed = cruise_with_gaps(me, fwd, 12.0, 1, &[], far);
+        assert!(slowed > 0.0 && slowed < 12.0);
+    }
+
+    #[test]
+    fn pick_continuation_prefers_forward_branch() {
+        let current = vec![Vec2::new(0.0, 0.0), Vec2::new(10.0, 0.0)];
+        let network = vec![
+            RoadPath {
+                points: current.clone(),
+                speed: 10.0,
+            },
+            RoadPath {
+                points: vec![Vec2::new(10.0, 0.0), Vec2::new(20.0, 0.0)],
+                speed: 11.0,
+            },
+            RoadPath {
+                points: vec![Vec2::new(10.0, 0.0), Vec2::new(10.0, 10.0)],
+                speed: 9.0,
+            },
+        ];
+        let hop = pick_continuation(Vec2::new(10.0, 0.0), Vec2::X, &current, &network, 1).unwrap();
+        assert!(
+            hop.points.last().map(|p| p.x > 15.0).unwrap_or(false)
+                || hop.points.last().map(|p| p.y > 5.0).unwrap_or(false),
+            "should leave current road, got {:?}",
+            hop.points
+        );
+        assert!(!path_same_as(&current, &hop.points) || hop.dir > 0.0);
+    }
+
+    #[test]
+    fn split_breaks_at_shared_endpoint_vertex() {
+        let paths = vec![
+            RoadPath {
+                points: vec![
+                    Vec2::new(0.0, 0.0),
+                    Vec2::new(10.0, 0.0),
+                    Vec2::new(20.0, 0.0),
+                ],
+                speed: 10.0,
+            },
+            RoadPath {
+                points: vec![Vec2::new(10.0, 0.0), Vec2::new(10.0, 8.0)],
+                speed: 8.0,
+            },
+        ];
+        let split = split_at_shared_endpoints(paths);
+        assert!(
+            split.len() >= 3,
+            "expected crossroad split into ≥3, got {}",
+            split.len()
+        );
     }
 
     #[test]
