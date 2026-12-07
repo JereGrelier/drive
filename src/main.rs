@@ -2,6 +2,7 @@ mod atmosphere;
 mod hud;
 mod lights;
 mod minimap;
+mod objective;
 mod osm;
 mod style;
 mod traffic;
@@ -16,6 +17,7 @@ use bevy::prelude::*;
 use hud::HudPlugin;
 use lights::LightsPlugin;
 use minimap::MinimapPlugin;
+use objective::ObjectivePlugin;
 use osm::{
     fetch_map, generate_bootstrap, generate_city, load_map, sanitize_spawn, OverpassQuery,
     ProcgenOptions,
@@ -56,6 +58,7 @@ fn main() {
         StylePlugin,
         WorldPlugin,
         VehiclePlugin,
+        ObjectivePlugin,
         TrafficPlugin,
         LightsPlugin,
         AtmospherePlugin,
@@ -224,12 +227,14 @@ Drive — native OSM / procedural driving
 Map: default = infinite procedural · --size N = finite half-extent · GeoJSON · --overpass
 Proc: --seed N · --size meters (finite window)
 
-Controls: WASD / arrows · minimap: scroll/+/- zoom, Reset or 0
+Controls: WASD / arrows · R soft-reset on road · minimap: scroll/+/- zoom, Reset or 0
+Objective: orange waypoint on map · reach for next checkpoint (HUD: distance · time)
 Camera: C cycle (Shift+C back) · Chase · Hood · Cockpit · Top-down · Cinematic
 Sky: procedural skybox + volumetric clouds/mist (follow weather)
 Weather: M cycle · 1 clear · 2 cloudy · 3 rain · 4 fog
 Day/night: N pause · [ ] scrub (Shift faster) · F5 morning · F6 noon · F7 dusk · F8 night
 Night lights: headlights + street lamps + lit windows (auto at dusk)
-Traffic: NPC cars follow OSM roads (collide with player)"
+Traffic: NPC cars follow OSM roads (collide with player)
+Audio: engine hum (throttle/speed) · collision blip"
     );
 }

@@ -2,6 +2,7 @@ mod overpass;
 pub mod parse;
 mod procgen;
 mod project;
+pub mod roads;
 pub mod terrain;
 
 pub use overpass::{fetch_map, OverpassQuery};

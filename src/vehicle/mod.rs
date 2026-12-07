@@ -1,13 +1,18 @@
 //! Arcade vehicle with avian3d collisions + multi-mode camera.
 
 use std::f32::consts::FRAC_PI_3;
+use std::time::Duration;
 
 use avian3d::prelude::*;
+use bevy::audio::{AudioPlayer, AudioSink, AudioSinkPlayback, Pitch, PlaybackSettings, Volume};
 use bevy::prelude::*;
 
 use crate::lights::attach_car_lights;
+use crate::osm::parse::MapFeature;
+use crate::osm::roads::{collect_road_polylines, nearest_road_pose};
+use crate::osm::{chunk_size_m, generate_chunk, MapData};
 use crate::style::Palette;
-use crate::world::MapDataResource;
+use crate::world::{MapDataResource, ProcStream, TerrainSeed};
 
 pub struct VehiclePlugin;
 
@@ -15,22 +20,28 @@ impl Plugin for VehiclePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<CameraShake>()
             .init_resource::<CameraMode>()
+            .init_resource::<HitSfxCooldown>()
+            .init_resource::<PendingHitSfx>()
             .add_systems(
                 Startup,
-                (spawn_vehicle, setup_camera_mode_ui)
+                (spawn_vehicle, setup_camera_mode_ui, setup_engine_audio)
                     .chain()
                     .after(crate::world::spawn_world),
             )
             // Drive before the solver so we don't stomp resolved collision velocities.
             .add_systems(
                 FixedUpdate,
-                drive_vehicle.before(PhysicsSet::StepSimulation),
+                (drive_vehicle, play_pending_hit_sfx)
+                    .chain()
+                    .before(PhysicsSet::StepSimulation),
             )
             .add_systems(
                 Update,
                 (
                     camera_mode_input,
+                    soft_reset_vehicle,
                     rescue_under_map,
+                    update_engine_audio,
                     update_drive_camera,
                     update_camera_mode_label,
                 )
@@ -135,6 +146,16 @@ struct CameraShake {
     trauma: f32,
 }
 
+#[derive(Resource, Default)]
+struct HitSfxCooldown(f32);
+
+/// Impact strength queued by `drive_vehicle` for one-shot collision audio.
+#[derive(Resource, Default)]
+struct PendingHitSfx(Option<f32>);
+
+#[derive(Component)]
+struct EngineHum;
+
 const ACCEL: f32 = 18.0;
 const BRAKE: f32 = 28.0;
 const DRAG: f32 = 2.5;
@@ -147,6 +168,8 @@ const SHAKE_MAX_OFFSET: f32 = 0.55;
 const SHAKE_HIT: f32 = 0.45;
 /// Continuous road rumble at full speed (trauma floor before²). Was 0.22 — too twitchy.
 const SHAKE_RUMBLE: f32 = 0.09;
+const HIT_SFX_COOLDOWN_S: f32 = 0.28;
+const ENGINE_BASE_HZ: f32 = 78.0;
 
 pub(crate) fn spawn_vehicle(
     mut commands: Commands,
@@ -255,17 +278,130 @@ fn camera_mode_input(keys: Res<ButtonInput<KeyCode>>, mut mode: ResMut<CameraMod
     *mode = if shift { mode.prev() } else { mode.next() };
 }
 
+fn setup_engine_audio(mut commands: Commands, mut pitches: ResMut<Assets<Pitch>>) {
+    let hum = pitches.add(Pitch::new(ENGINE_BASE_HZ, Duration::from_secs_f32(1.0)));
+    commands.spawn((
+        EngineHum,
+        AudioPlayer(hum),
+        PlaybackSettings::LOOP.with_volume(Volume::ZERO),
+        Name::new("EngineHum"),
+    ));
+}
+
+fn soft_reset_vehicle(
+    keys: Res<ButtonInput<KeyCode>>,
+    map: Res<MapDataResource>,
+    stream: Option<Res<ProcStream>>,
+    terrain: Res<TerrainSeed>,
+    mut q: Query<
+        (
+            &mut Position,
+            &mut Rotation,
+            &mut Transform,
+            &mut CarState,
+            &mut LinearVelocity,
+        ),
+        With<PlayerCar>,
+    >,
+) {
+    if !keys.just_pressed(KeyCode::KeyR) {
+        return;
+    }
+    let Ok((mut pos, mut rotation, mut tf, mut state, mut lin_vel)) = q.get_single_mut() else {
+        return;
+    };
+    let here = Vec2::new(pos.x, pos.z);
+    let roads = roads_near(&map.0, stream.as_deref(), here);
+    let (road_xz, yaw) = nearest_road_pose(&roads, here)
+        .or_else(|| nearest_road_pose(&roads, map.0.spawn))
+        .unwrap_or((map.0.spawn, state.yaw));
+    let ground = terrain
+        .0
+        .map(|s| crate::osm::height_at(s, road_xz.x, road_xz.y))
+        .unwrap_or(0.0);
+    let y = ground + CAR_CLEARANCE;
+    pos.x = road_xz.x;
+    pos.y = y;
+    pos.z = road_xz.y;
+    state.yaw = yaw;
+    state.speed = 0.0;
+    let quat = Quat::from_rotation_y(yaw);
+    *rotation = Rotation::from(quat);
+    tf.translation = Vec3::new(road_xz.x, y, road_xz.y);
+    tf.rotation = quat;
+    lin_vel.0 = Vec3::ZERO;
+}
+
+fn roads_near(map: &MapData, stream: Option<&ProcStream>, origin: Vec2) -> Vec<Vec<Vec2>> {
+    const PATH_CHUNK_RADIUS: i32 = 2;
+    if let Some(stream) = stream {
+        let cs = chunk_size_m();
+        let pcx = (origin.x / cs).floor() as i32;
+        let pcz = (origin.y / cs).floor() as i32;
+        let mut features: Vec<MapFeature> = Vec::new();
+        for cz in (pcz - PATH_CHUNK_RADIUS)..=(pcz + PATH_CHUNK_RADIUS) {
+            for cx in (pcx - PATH_CHUNK_RADIUS)..=(pcx + PATH_CHUNK_RADIUS) {
+                features.extend(generate_chunk(stream.seed, cx, cz));
+            }
+        }
+        collect_road_polylines(&features)
+    } else {
+        collect_road_polylines(&map.features)
+    }
+}
+
+fn update_engine_audio(
+    keys: Res<ButtonInput<KeyCode>>,
+    car: Query<&CarState, With<PlayerCar>>,
+    sink: Query<&AudioSink, With<EngineHum>>,
+) {
+    let Ok(state) = car.get_single() else {
+        return;
+    };
+    let Ok(sink) = sink.get_single() else {
+        return;
+    };
+    let throttle = if keys.pressed(KeyCode::KeyW) || keys.pressed(KeyCode::ArrowUp) {
+        1.0
+    } else {
+        0.0
+    };
+    let ratio = (state.speed.abs() / MAX_SPEED).clamp(0.0, 1.0);
+    sink.set_volume(engine_gain(ratio, throttle));
+    sink.set_speed(engine_speed(ratio, throttle));
+}
+
+fn play_pending_hit_sfx(
+    mut pending: ResMut<PendingHitSfx>,
+    mut pitches: ResMut<Assets<Pitch>>,
+    mut commands: Commands,
+) {
+    let Some(impact) = pending.0.take() else {
+        return;
+    };
+    let hz = 140.0 + impact * 220.0;
+    let handle = pitches.add(Pitch::new(hz, Duration::from_secs_f32(0.09)));
+    commands.spawn((
+        AudioPlayer(handle),
+        PlaybackSettings::DESPAWN.with_volume(Volume::new(0.22 + impact * 0.35)),
+        Name::new("HitSfx"),
+    ));
+}
+
 fn drive_vehicle(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     collisions: Res<Collisions>,
     mut shake: ResMut<CameraShake>,
+    mut hit_sfx: ResMut<HitSfxCooldown>,
+    mut pending_hit: ResMut<PendingHitSfx>,
     mut q: Query<(Entity, &mut Rotation, &mut CarState, &mut LinearVelocity), With<PlayerCar>>,
 ) {
     let Ok((entity, mut rotation, mut state, mut lin_vel)) = q.get_single_mut() else {
         return;
     };
     let dt = time.delta_secs().max(1e-4);
+    hit_sfx.0 = (hit_sfx.0 - dt).max(0.0);
 
     let throttle = if keys.pressed(KeyCode::KeyW) || keys.pressed(KeyCode::ArrowUp) {
         1.0
@@ -322,14 +458,35 @@ fn drive_vehicle(
         }
     }
     if hit_wall {
+        let speed_before = state.speed.abs();
         state.speed *= 0.92;
-        let impact = (state.speed.abs() / MAX_SPEED).clamp(0.2, 1.0);
+        let impact = (speed_before / MAX_SPEED).clamp(0.2, 1.0);
         shake.trauma = (shake.trauma + SHAKE_HIT * impact).min(1.0);
+        if hit_sfx.0 <= 0.0 && speed_before > 4.0 {
+            hit_sfx.0 = HIT_SFX_COOLDOWN_S;
+            pending_hit.0 = Some(impact);
+        }
     }
 
     let y = lin_vel.y;
     lin_vel.0 = desired;
     lin_vel.y = y;
+}
+
+/// Idle floor when moving/throttling; silent when parked without gas.
+pub(crate) fn engine_gain(speed_ratio: f32, throttle: f32) -> f32 {
+    let n = speed_ratio.clamp(0.0, 1.0);
+    let t = throttle.clamp(0.0, 1.0);
+    if n < 0.02 && t < 0.01 {
+        return 0.0;
+    }
+    (0.04 + n * 0.16 + t * 0.12).clamp(0.0, 0.35)
+}
+
+pub(crate) fn engine_speed(speed_ratio: f32, throttle: f32) -> f32 {
+    let n = speed_ratio.clamp(0.0, 1.0);
+    let t = throttle.clamp(0.0, 1.0);
+    0.85 + n * 0.55 + t * 0.2
 }
 
 /// World normal pointing from obstacle toward the car (separating direction).
@@ -517,5 +674,19 @@ mod tests {
         assert!(speed_rumble(1.0, 1.0) <= SHAKE_RUMBLE + 1e-5);
         // Half speed should be ~¼ of full (quadratic).
         assert!((speed_rumble(0.5, 1.0) - SHAKE_RUMBLE * 0.25).abs() < 1e-5);
+    }
+
+    #[test]
+    fn engine_gain_rises_with_speed_and_throttle() {
+        assert_eq!(engine_gain(0.0, 0.0), 0.0);
+        assert!(engine_gain(0.0, 0.0) < engine_gain(1.0, 0.0));
+        assert!(engine_gain(0.5, 0.0) < engine_gain(0.5, 1.0));
+        assert!(engine_gain(1.0, 1.0) <= 0.35 + 1e-5);
+    }
+
+    #[test]
+    fn engine_speed_scales() {
+        assert!(engine_speed(0.0, 0.0) < engine_speed(1.0, 1.0));
+        assert!((engine_speed(0.0, 0.0) - 0.85).abs() < 1e-5);
     }
 }

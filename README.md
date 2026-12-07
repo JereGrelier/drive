@@ -39,11 +39,14 @@ cargo run --release -- --lat 45.764 --lon 4.8357 --radius 400
 | Input | Action |
 |-------|--------|
 | WASD / arrows | Drive |
+| R | Soft-reset onto nearest road (aligned yaw) |
 | C / Shift+C | Cycle camera (Chase → Hood → Cockpit → Top-down → Cinematic) |
 | M / 1–4 | Weather cycle / clear / cloudy / rain / fog |
 | N / `[` `]` | Pause day-night / scrub time (Shift = faster) |
 | F5–F8 | Morning / noon / dusk / night |
 | Minimap scroll / `+` `-` / `0` | Zoom / reset |
+
+Reach the orange waypoint (minimap + world marker) for the next checkpoint. HUD top-left shows distance, timer, and count.
 
 ## Releases
 

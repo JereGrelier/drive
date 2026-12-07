@@ -23,9 +23,10 @@ Prefer `cargo test -q <filter>` while iterating. Full suite ~60 tests.
 | Path | Role |
 |------|------|
 | `src/main.rs` | CLI map resolve, plugin wiring |
-| `src/osm/` | parse / Overpass / **procgen** / **terrain** (biomes + height) |
+| `src/osm/` | parse / Overpass / **procgen** / **terrain** / **roads** (pose helpers) |
 | `src/world/` | chunk stream, meshes, colliders, `driveability` |
-| `src/vehicle/` | player + camera modes + shake |
+| `src/vehicle/` | player + camera modes + shake + soft-reset + engine/hit audio |
+| `src/objective/` | road waypoint loop (marker + HUD distance/time) |
 | `src/traffic/` | NPC paths from roads |
 | `src/style/` | Palette + procedural textures |
 | `src/hud/`, `minimap/`, `weather/`, `lights/`, `atmosphere/` | UI / env |
