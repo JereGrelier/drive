@@ -1,9 +1,11 @@
+mod actions;
 mod atmosphere;
 mod hud;
 mod lights;
 mod minimap;
 mod objective;
 mod osm;
+mod pause;
 mod style;
 mod traffic;
 mod ui_font;
@@ -11,6 +13,7 @@ mod vehicle;
 mod weather;
 mod world;
 
+use actions::ActionsPlugin;
 use atmosphere::AtmospherePlugin;
 use avian3d::prelude::*;
 use bevy::prelude::*;
@@ -22,6 +25,7 @@ use osm::{
     fetch_map, generate_bootstrap, generate_city, load_map, sanitize_spawn, OverpassQuery,
     ProcgenOptions,
 };
+use pause::{PausePlugin, RunIdentity};
 use style::StylePlugin;
 use traffic::TrafficPlugin;
 use ui_font::UiFontPlugin;
@@ -47,13 +51,15 @@ fn main() {
     .insert_resource(SubstepCount(12))
     .insert_resource(ClearColor(Color::srgb(0.55, 0.70, 0.88)))
     .insert_resource(MapDataResource(resolved.map))
-    .insert_resource(TerrainSeed(resolved.terrain_seed));
+    .insert_resource(TerrainSeed(resolved.terrain_seed))
+    .insert_resource(resolved.identity);
 
     if let Some(stream) = resolved.stream {
         app.insert_resource(stream);
     }
 
     app.add_plugins((
+        ActionsPlugin,
         UiFontPlugin,
         StylePlugin,
         WorldPlugin,
@@ -65,6 +71,7 @@ fn main() {
         MinimapPlugin,
         WeatherPlugin,
         HudPlugin,
+        PausePlugin,
     ))
     .run();
 }
@@ -74,6 +81,7 @@ struct ResolvedMap {
     stream: Option<ProcStream>,
     /// Procedural height/biomes; `None` for flat OSM/GeoJSON.
     terrain_seed: Option<u64>,
+    identity: RunIdentity,
 }
 
 fn resolve_map(args: &[String]) -> ResolvedMap {
@@ -148,6 +156,10 @@ fn resolve_map(args: &[String]) -> ResolvedMap {
                     map,
                     stream: None,
                     terrain_seed: None,
+                    identity: RunIdentity {
+                        label: format!("overpass {:.3},{:.3} r{:.0}", q.lat, q.lon, q.radius_m),
+                        pb_key: format!("overpass:{:.5},{:.5},{:.0}", q.lat, q.lon, q.radius_m),
+                    },
                 };
             }
             Err(err) => {
@@ -159,11 +171,21 @@ fn resolve_map(args: &[String]) -> ResolvedMap {
 
     if let Some(path) = geojson_path {
         return match load_map(path) {
-            Ok(map) => ResolvedMap {
-                map,
-                stream: None,
-                terrain_seed: None,
-            },
+            Ok(map) => {
+                let name = std::path::Path::new(path)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(path);
+                ResolvedMap {
+                    map,
+                    stream: None,
+                    terrain_seed: None,
+                    identity: RunIdentity {
+                        label: format!("geojson {name}"),
+                        pb_key: format!("geojson:{name}"),
+                    },
+                }
+            }
             Err(err) => {
                 eprintln!("Failed to load map '{path}': {err}");
                 eprintln!("Falling back to procedural city.");
@@ -192,6 +214,10 @@ fn procedural_resolved(proc: ProcgenOptions, finite: bool) -> ResolvedMap {
             map,
             stream: None,
             terrain_seed: Some(proc.seed),
+            identity: RunIdentity {
+                label: format!("seed {} · {:.0}m", proc.seed, proc.radius_m),
+                pb_key: format!("proc-finite:{}:{:.0}", proc.seed, proc.radius_m),
+            },
         }
     } else {
         // Logical window for traffic / minimap / street lamps; visuals stream forever.
@@ -207,6 +233,10 @@ fn procedural_resolved(proc: ProcgenOptions, finite: bool) -> ResolvedMap {
                 radius: 3,
             }),
             terrain_seed: Some(proc.seed),
+            identity: RunIdentity {
+                label: format!("seed {}", proc.seed),
+                pb_key: format!("proc:{}", proc.seed),
+            },
         }
     }
 }
@@ -227,15 +257,14 @@ Drive — native OSM / procedural driving
 Map: default = infinite procedural · --size N = finite half-extent · GeoJSON · --overpass
 Proc: --seed N · --size meters (finite window)
 
-Controls: WASD / arrows · Space handbrake · R soft-reset on road · minimap: scroll/+/- zoom, Reset or 0
-Objective: orange waypoint on map · reach for next checkpoint (HUD: distance · time)
+Controls: WASD / arrows · Space handbrake · R soft-reset · Esc pause · minimap click pin, scroll/+/- zoom
+Objective: orange beacon · compass · PB · reach for next checkpoint
 Traffic: NPCs hop junctions · slow for the player ahead
 Camera: C cycle (Shift+C back) · Chase · Hood · Cockpit · Top-down · Cinematic
 Sky: procedural skybox + volumetric clouds/mist (follow weather)
 Weather: M cycle · 1 clear · 2 cloudy · 3 rain · 4 fog
 Day/night: N pause · [ ] scrub (Shift faster) · F5 morning · F6 noon · F7 dusk · F8 night
 Night lights: headlights + street lamps + lit windows (auto at dusk)
-Traffic: NPC cars follow OSM roads (collide with player)
-Audio: engine hum (throttle/speed) · collision blip"
+Audio: engine · handbrake scrape · hit · checkpoint stinger"
     );
 }

@@ -4,6 +4,7 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 
 use bevy::prelude::*;
 
+use crate::actions::{ActionState, GameAction};
 use crate::style::Palette;
 use crate::vehicle::{ChaseCam, PlayerCar};
 use crate::world::{MapCenter, SunLight};
@@ -127,7 +128,8 @@ fn setup_weather_ui(mut commands: Commands, fonts: Res<crate::ui_font::UiFonts>)
         Node {
             position_type: PositionType::Absolute,
             left: Val::Px(16.0),
-            top: Val::Px(16.0),
+            // Below objective HUD (top 16) — was overlapping into illegible tofu.
+            top: Val::Px(42.0),
             ..default()
         },
         WeatherLabel,
@@ -135,28 +137,24 @@ fn setup_weather_ui(mut commands: Commands, fonts: Res<crate::ui_font::UiFonts>)
     ));
 }
 
-fn weather_input(
-    time: Res<Time>,
-    keys: Res<ButtonInput<KeyCode>>,
-    mut weather: ResMut<WeatherState>,
-) {
-    if keys.just_pressed(KeyCode::KeyM) {
+fn weather_input(time: Res<Time>, actions: Res<ActionState>, mut weather: ResMut<WeatherState>) {
+    if actions.just_pressed(GameAction::WeatherCycle) {
         weather.kind = weather.kind.next();
         weather.auto_timer = 120.0;
     }
-    if keys.just_pressed(KeyCode::Digit1) {
+    if actions.just_pressed(GameAction::WeatherClear) {
         weather.kind = WeatherKind::Clear;
         weather.auto_timer = 120.0;
     }
-    if keys.just_pressed(KeyCode::Digit2) {
+    if actions.just_pressed(GameAction::WeatherCloudy) {
         weather.kind = WeatherKind::Cloudy;
         weather.auto_timer = 120.0;
     }
-    if keys.just_pressed(KeyCode::Digit3) {
+    if actions.just_pressed(GameAction::WeatherRain) {
         weather.kind = WeatherKind::Rain;
         weather.auto_timer = 120.0;
     }
-    if keys.just_pressed(KeyCode::Digit4) {
+    if actions.just_pressed(GameAction::WeatherFog) {
         weather.kind = WeatherKind::Fog;
         weather.auto_timer = 120.0;
     }
@@ -168,20 +166,19 @@ fn weather_input(
     }
 }
 
-fn day_night_input(time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, mut day: ResMut<DayNight>) {
-    if keys.just_pressed(KeyCode::KeyN) {
+fn day_night_input(time: Res<Time>, actions: Res<ActionState>, mut day: ResMut<DayNight>) {
+    if actions.just_pressed(GameAction::ToggleDayPause) {
         day.paused = !day.paused;
     }
-    // Scrub: [ ] hold = slow, Shift+[ ] = fast jump
-    let scrub = if keys.pressed(KeyCode::BracketRight) {
+    let scrub = if actions.pressed(GameAction::ScrubTimeFwd) {
         1.0
-    } else if keys.pressed(KeyCode::BracketLeft) {
+    } else if actions.pressed(GameAction::ScrubTimeBack) {
         -1.0
     } else {
         0.0
     };
     if scrub != 0.0 {
-        let speed = if keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight) {
+        let speed = if actions.pressed(GameAction::ScrubFast) {
             0.08
         } else {
             0.02
@@ -191,18 +188,17 @@ fn day_night_input(time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, mut day: Re
         day.time = (day.time + time.delta_secs() / day.day_length_secs).rem_euclid(1.0);
     }
 
-    // Quick presets
-    if keys.just_pressed(KeyCode::F5) {
-        day.time = 0.35; // morning
+    if actions.just_pressed(GameAction::DayMorning) {
+        day.time = 0.35;
     }
-    if keys.just_pressed(KeyCode::F6) {
-        day.time = 0.5; // noon
+    if actions.just_pressed(GameAction::DayNoon) {
+        day.time = 0.5;
     }
-    if keys.just_pressed(KeyCode::F7) {
-        day.time = 0.78; // dusk
+    if actions.just_pressed(GameAction::DayDusk) {
+        day.time = 0.78;
     }
-    if keys.just_pressed(KeyCode::F8) {
-        day.time = 0.0; // midnight
+    if actions.just_pressed(GameAction::DayNight) {
+        day.time = 0.0;
     }
 }
 

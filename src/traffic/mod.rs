@@ -10,6 +10,7 @@ use bevy::prelude::*;
 
 use crate::osm::parse::MapFeature;
 use crate::osm::{chunk_size_m, generate_chunk, FeatureKind, MapData};
+use crate::pause::not_paused;
 use crate::style::Palette;
 use crate::vehicle::{CarState, PlayerCar, CAR_CLEARANCE};
 use crate::world::{MapDataResource, ProcStream};
@@ -24,11 +25,14 @@ impl Plugin for TrafficPlugin {
                 Update,
                 stream_traffic
                     .after(crate::vehicle::spawn_vehicle)
-                    .run_if(resource_exists::<TrafficAssets>),
+                    .run_if(resource_exists::<TrafficAssets>)
+                    .run_if(not_paused),
             )
             .add_systems(
                 FixedUpdate,
-                drive_npc_traffic.before(PhysicsSet::StepSimulation),
+                drive_npc_traffic
+                    .before(PhysicsSet::StepSimulation)
+                    .run_if(not_paused),
             );
     }
 }

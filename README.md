@@ -41,13 +41,15 @@ cargo run --release -- --lat 45.764 --lon 4.8357 --radius 400
 | WASD / arrows | Drive |
 | Space | Handbrake (slow + tighter steer) |
 | R | Soft-reset onto nearest road (aligned yaw) |
+| Esc | Pause / resume (shows seed · mode) |
 | C / Shift+C | Cycle camera (Chase → Hood → Cockpit → Top-down → Cinematic) |
 | M / 1–4 | Weather cycle / clear / cloudy / rain / fog |
 | N / `[` `]` | Pause day-night / scrub time (Shift = faster) |
 | F5–F8 | Morning / noon / dusk / night |
 | Minimap scroll / `+` `-` / `0` | Zoom / reset |
+| Minimap LMB / RMB | Drop / clear explorer pin |
 
-Reach the orange waypoint (minimap + world marker) for the next checkpoint. HUD top-left shows distance, timer, and count.
+Reach the orange beacon (compass `^` + minimap) for the next checkpoint. HUD shows distance, leg timer, PB pace (s/100 m), and count. Best paces persist in `drive_pb.json`.
 
 ## Releases
 

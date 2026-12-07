@@ -4,3 +4,7 @@
 .idea/
 .vscode/
 *.pdb
+drive_pb.json
+
+# Local agent skill packs (not part of the game binary)
+/skills/

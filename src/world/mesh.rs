@@ -147,8 +147,8 @@ pub fn append_road(buf: &mut MeshBuf, points: &[Vec2], width: f32, y_of: &dyn Fn
     let base = buf.positions.len() as u32;
     for i in 0..trimmed.len() {
         let v = dist[i] / 8.0;
-        let yl = y_of(left[i]) + 0.08;
-        let yr = y_of(right[i]) + 0.08;
+        let yl = y_of(left[i]) + 0.12;
+        let yr = y_of(right[i]) + 0.12;
         buf.positions.push([left[i].x, yl, left[i].y]);
         buf.normals.push([0.0, 1.0, 0.0]);
         buf.uvs.push([0.0, v]);
@@ -187,7 +187,7 @@ pub fn append_road_junction(
     ];
     let _ = center; // junctions stay axis-aligned; corners sample their own height
     for (p, uv) in corners {
-        buf.positions.push([p.x, y_of(p) + 0.1, p.y]);
+        buf.positions.push([p.x, y_of(p) + 0.14, p.y]);
         buf.normals.push([0.0, 1.0, 0.0]);
         buf.uvs.push(uv);
     }
@@ -277,8 +277,9 @@ pub fn append_grass_blades(buf: &mut MeshBuf, points: &[Vec2], y_of: &dyn Fn(Vec
             };
         let mut col = 0u32;
         while gx <= max.x && count < MAX_TUFTS {
-            let jx = ((hash_u32(row, col) % 1000) as f32 / 1000.0 - 0.5) * SPACING * 0.7;
-            let jy = ((hash_u32(col, row) % 1000) as f32 / 1000.0 - 0.5) * SPACING * 0.7;
+            // Mild jitter — large offsets spilled blades onto asphalt verges.
+            let jx = ((hash_u32(row, col) % 1000) as f32 / 1000.0 - 0.5) * SPACING * 0.28;
+            let jy = ((hash_u32(col, row) % 1000) as f32 / 1000.0 - 0.5) * SPACING * 0.28;
             let p = Vec2::new(gx + jx, gy + jy);
             if point_in_ring(p, &ring) {
                 let h = hash_u32(row.wrapping_mul(17), col.wrapping_mul(23));

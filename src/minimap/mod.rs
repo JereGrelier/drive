@@ -9,12 +9,14 @@ use bevy::{
         render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages},
         view::RenderLayers,
     },
+    ui::RelativeCursorPosition,
 };
 
+use crate::actions::{ActionState, GameAction};
 use crate::osm::{chunk_size_m, generate_chunk, FeatureKind, MapData};
 use crate::ui_font::UiFonts;
 use crate::vehicle::PlayerCar;
-use crate::world::{MapDataResource, ProcStream};
+use crate::world::{MapDataResource, ProcStream, TerrainSeed};
 
 const MAP_SIZE_PX: u32 = 256;
 const PANEL_PX: f32 = 220.0;
@@ -34,20 +36,33 @@ pub struct MinimapPlugin;
 impl Plugin for MinimapPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<MinimapZoom>()
-            .add_systems(Startup, setup_minimap.after(crate::vehicle::spawn_vehicle))
+            .init_resource::<PlayerWaypoint>()
+            .add_systems(
+                Startup,
+                (setup_minimap, setup_player_waypoint_marker)
+                    .chain()
+                    .after(crate::vehicle::spawn_vehicle),
+            )
             .add_systems(
                 Update,
                 (
                     refresh_road_labels,
                     minimap_zoom_input,
                     minimap_reset_button,
+                    minimap_pin_click,
                     follow_player_and_apply_zoom,
                     update_minimap_road_labels,
+                    sync_player_waypoint_marker,
+                    sync_minimap_pin_dot,
                 )
                     .chain(),
             );
     }
 }
+
+/// Explorer pin set by clicking the minimap (independent of orange beacon).
+#[derive(Resource, Default, Debug, Clone)]
+pub struct PlayerWaypoint(pub Option<Vec2>);
 
 #[derive(Resource)]
 pub struct MinimapZoom {
@@ -90,6 +105,12 @@ struct MinimapLabelRoot;
 
 #[derive(Component)]
 struct MinimapRoadLabel;
+
+#[derive(Component)]
+struct PlayerWaypointMarker;
+
+#[derive(Component)]
+struct MinimapPinDot;
 
 fn setup_minimap(
     mut commands: Commands,
@@ -168,6 +189,7 @@ fn setup_minimap(
                         ..default()
                     },
                     Interaction::default(),
+                    RelativeCursorPosition::default(),
                     Name::new("MinimapPanel"),
                 ))
                 .with_children(|panel| {
@@ -210,6 +232,22 @@ fn setup_minimap(
                                 ));
                             }
                         });
+                    panel.spawn((
+                        MinimapPinDot,
+                        Node {
+                            position_type: PositionType::Absolute,
+                            width: Val::Px(10.0),
+                            height: Val::Px(10.0),
+                            left: Val::Px(0.0),
+                            top: Val::Px(0.0),
+                            display: Display::None,
+                            border: UiRect::all(Val::Px(1.0)),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgba(0.25, 0.85, 1.0, 0.95)),
+                        BorderColor(Color::srgb(0.9, 0.95, 1.0)),
+                        Name::new("MinimapPinDot"),
+                    ));
                 });
             frame
                 .spawn((
@@ -393,7 +431,7 @@ fn minimap_zoom_input(
     mut scroll: EventReader<MouseWheel>,
     mut zoom: ResMut<MinimapZoom>,
     panel: Query<&Interaction, With<MinimapPanel>>,
-    keys: Res<ButtonInput<KeyCode>>,
+    actions: Res<ActionState>,
 ) {
     let hovered = panel
         .iter()
@@ -410,19 +448,13 @@ fn minimap_zoom_input(
         zoom.view_meters = (zoom.view_meters * (1.0 - lines * 0.12)).clamp(ZOOM_MIN, ZOOM_MAX);
     }
 
-    if keys.just_pressed(KeyCode::Equal)
-        || keys.just_pressed(KeyCode::NumpadAdd)
-        || keys.just_pressed(KeyCode::BracketRight)
-    {
+    if actions.just_pressed(GameAction::MinimapZoomIn) {
         zoom.view_meters = (zoom.view_meters * 0.85).clamp(ZOOM_MIN, ZOOM_MAX);
     }
-    if keys.just_pressed(KeyCode::Minus)
-        || keys.just_pressed(KeyCode::NumpadSubtract)
-        || keys.just_pressed(KeyCode::BracketLeft)
-    {
+    if actions.just_pressed(GameAction::MinimapZoomOut) {
         zoom.view_meters = (zoom.view_meters * 1.18).clamp(ZOOM_MIN, ZOOM_MAX);
     }
-    if keys.just_pressed(KeyCode::Digit0) || keys.just_pressed(KeyCode::Numpad0) {
+    if actions.just_pressed(GameAction::MinimapZoomReset) {
         zoom.view_meters = ZOOM_DEFAULT;
     }
 }
@@ -544,6 +576,123 @@ fn update_minimap_road_labels(
     }
 }
 
+fn setup_player_waypoint_marker(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let mesh = meshes.add(Cone::new(0.7, 2.2));
+    let mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.2, 0.75, 1.0),
+        emissive: LinearRgba::new(0.4, 2.5, 4.0, 1.0),
+        unlit: true,
+        ..default()
+    });
+    commands.spawn((
+        PlayerWaypointMarker,
+        Mesh3d(mesh),
+        MeshMaterial3d(mat),
+        Transform::from_xyz(0.0, -50.0, 0.0),
+        Visibility::Hidden,
+        Name::new("PlayerWaypointMarker"),
+    ));
+}
+
+fn minimap_pin_click(
+    buttons: Res<ButtonInput<MouseButton>>,
+    zoom: Res<MinimapZoom>,
+    car: Query<&Transform, With<PlayerCar>>,
+    panel: Query<(&Interaction, &RelativeCursorPosition), With<MinimapPanel>>,
+    mut waypoint: ResMut<PlayerWaypoint>,
+) {
+    let Ok((interaction, cursor)) = panel.get_single() else {
+        return;
+    };
+    if !matches!(*interaction, Interaction::Pressed | Interaction::Hovered) {
+        return;
+    }
+    let Some(uv) = cursor.normalized else {
+        return;
+    };
+
+    if buttons.just_pressed(MouseButton::Right) {
+        waypoint.0 = None;
+        return;
+    }
+    if !buttons.just_pressed(MouseButton::Left) {
+        return;
+    }
+    let Ok(car_tf) = car.get_single() else {
+        return;
+    };
+    let center = Vec2::new(car_tf.translation.x, car_tf.translation.z);
+    waypoint.0 = Some(panel_uv_to_world(uv, center, zoom.view_meters));
+}
+
+/// Minimap panel UV (0,0 top-left → 1,1 bottom-right) → world XZ.
+pub(crate) fn panel_uv_to_world(uv: Vec2, center: Vec2, view_meters: f32) -> Vec2 {
+    let nx = (uv.x - 0.5) * view_meters;
+    // Camera up is −Z; top of panel (uv.y=0) → −Z.
+    let nz = (uv.y - 0.5) * view_meters;
+    center + Vec2::new(nx, nz)
+}
+
+pub(crate) fn world_to_panel_uv(world: Vec2, center: Vec2, view_meters: f32) -> Vec2 {
+    let d = world - center;
+    Vec2::new(d.x / view_meters + 0.5, d.y / view_meters + 0.5)
+}
+
+fn sync_player_waypoint_marker(
+    waypoint: Res<PlayerWaypoint>,
+    terrain: Res<TerrainSeed>,
+    mut q: Query<(&mut Transform, &mut Visibility), With<PlayerWaypointMarker>>,
+) {
+    let Ok((mut tf, mut vis)) = q.get_single_mut() else {
+        return;
+    };
+    match waypoint.0 {
+        Some(p) => {
+            let y = terrain
+                .0
+                .map(|s| crate::osm::height_at(s, p.x, p.y))
+                .unwrap_or(0.0)
+                + 1.2;
+            tf.translation = Vec3::new(p.x, y, p.y);
+            *vis = Visibility::Visible;
+        }
+        None => {
+            *vis = Visibility::Hidden;
+        }
+    }
+}
+
+fn sync_minimap_pin_dot(
+    waypoint: Res<PlayerWaypoint>,
+    zoom: Res<MinimapZoom>,
+    car: Query<&Transform, With<PlayerCar>>,
+    mut dot: Query<&mut Node, With<MinimapPinDot>>,
+) {
+    let Ok(mut node) = dot.get_single_mut() else {
+        return;
+    };
+    let Some(wp) = waypoint.0 else {
+        node.display = Display::None;
+        return;
+    };
+    let Ok(car_tf) = car.get_single() else {
+        return;
+    };
+    let center = Vec2::new(car_tf.translation.x, car_tf.translation.z);
+    let uv = world_to_panel_uv(wp, center, zoom.view_meters);
+    if !(0.0..=1.0).contains(&uv.x) || !(0.0..=1.0).contains(&uv.y) {
+        node.display = Display::None;
+        return;
+    }
+    node.display = Display::Flex;
+    node.left = Val::Px(uv.x * PANEL_PX - 5.0);
+    node.top = Val::Px(uv.y * PANEL_PX - 5.0);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -573,5 +722,14 @@ mod tests {
         let pts = [Vec2::new(0.0, 0.0), Vec2::new(10.0, 0.0)];
         let mid = polyline_midpoint(&pts);
         assert!((mid.x - 5.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn panel_uv_roundtrip_center() {
+        let c = Vec2::new(10.0, 20.0);
+        let w = panel_uv_to_world(Vec2::new(0.5, 0.5), c, 100.0);
+        assert!((w - c).length() < 1e-4);
+        let back = world_to_panel_uv(w, c, 100.0);
+        assert!((back - Vec2::new(0.5, 0.5)).length() < 1e-4);
     }
 }

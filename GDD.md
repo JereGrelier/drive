@@ -3,7 +3,7 @@
 Living GDD. Update when pillars, loop, or anti-goals change.  
 Skills: `skills/skills/game-development/` → `game-design` (+ `3d-games`, `pc-games`, `game-audio`, `game-art`).
 
-**Status:** post-P0/P1 (waypoints, reset, audio, handbrake, traffic hops/yield)  
+**Status:** post-sprint (compass, PB, minimap pin, pause/actions, beacon icono, stingers)  
 **Last frozen:** 2026-12-07
 
 ---
@@ -57,20 +57,21 @@ Ambient side-loop (non-blocking): change cam · weather · time of day · explor
 
 | System | Behavior |
 |--------|----------|
-| Vehicle | Arcade accel/brake/drag; Space = speed cap + steer boost; R = snap to nearest road + yaw |
+| Vehicle | Arcade accel/brake/drag; Space = speed cap + steer boost + scrape SFX; R = snap to nearest road + yaw |
 | Camera | Chase → Hood → Cockpit → Top-down → Cinematic (`C`) |
-| Objective | Orange world marker + HUD distance/time/✓; arrive ≈14 m → next beacon |
+| Objective | Orange beacon (pole+orb) + compass ^ + HUD distance/time/PB pace/✓; arrive ≈14 m → stinger + next |
 | Traffic | ≤20 NPCs; polyline follow; junction hop; yield to player cone |
 | World | Proc stream / finite / GeoJSON / Overpass; urban flat box colliders |
 | Atmosphere | Weather presets, day-night, lamps, headlights, minimap |
+| Input / pause | Named `GameAction`s; Esc pause overlay shows seed/mode |
+| Explorer pin | Left-click minimap → cyan waypoint; right-click clear |
 
-### Planned (next design sprint — fun before systems)
+### Planned (next — mastery / ship readiness)
 
-1. **Compass / arrow** to beacon (close ACTION→FEEDBACK gap)  
-2. **Best time (PB)** persisted locally per seed/mode  
-3. **Minimap pin → player waypoint** (Explorer expression)  
-4. UI **stinger** on checkpoint (`game-audio` UI category)  
-5. Pause + show seed; input as **actions** (pad/rebind later)
+1. Optional **ghost** on PB route  
+2. Soft exploration **music** (duckable) + distant city bed  
+3. Pad / rebind via action map (Steam later)  
+4. Named POIs / districts
 
 ### Difficulty / flow
 
@@ -109,9 +110,9 @@ Ambient side-loop (non-blocking): change cam · weather · time of day · explor
 | Category | Now | Target |
 |----------|-----|--------|
 | Music | None | Soft exploration loop, duckable |
-| SFX | Hit blip | Handbrake scrape, checkpoint confirm |
+| SFX | Engine · hit · handbrake scrape | Richer tire / scrape bank |
 | Ambient | None | Distant city bed (low priority under SFX) |
-| UI | None | Checkpoint stinger (priority after SFX player) |
+| UI | Checkpoint stinger | Confirm variants / UI ticks |
 | Voice | — | None |
 
 Priority hierarchy when channels fight: Player SFX → UI → Ambient → Music.
@@ -154,4 +155,5 @@ Synthesis / procedural OK until real banks exist (no new heavy deps required).
 
 | Date | Change |
 |------|--------|
+| 2026-12-07 | Sprint: compass, PB file, minimap pin, pause+actions, beacon icono, stingers |
 | 2026-12-07 | Initial freeze from game-design skill review post-P0/P1 |

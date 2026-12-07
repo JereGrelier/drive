@@ -7,10 +7,12 @@ use avian3d::prelude::*;
 use bevy::audio::{AudioPlayer, AudioSink, AudioSinkPlayback, Pitch, PlaybackSettings, Volume};
 use bevy::prelude::*;
 
+use crate::actions::{ActionState, GameAction};
 use crate::lights::attach_car_lights;
 use crate::osm::parse::MapFeature;
 use crate::osm::roads::{collect_road_polylines, nearest_road_pose};
 use crate::osm::{chunk_size_m, generate_chunk, MapData};
+use crate::pause::{not_paused, GamePaused};
 use crate::style::Palette;
 use crate::world::{MapDataResource, ProcStream, TerrainSeed};
 
@@ -24,7 +26,12 @@ impl Plugin for VehiclePlugin {
             .init_resource::<PendingHitSfx>()
             .add_systems(
                 Startup,
-                (spawn_vehicle, setup_camera_mode_ui, setup_engine_audio)
+                (
+                    spawn_vehicle,
+                    setup_camera_mode_ui,
+                    setup_engine_audio,
+                    setup_handbrake_audio,
+                )
                     .chain()
                     .after(crate::world::spawn_world),
             )
@@ -33,16 +40,18 @@ impl Plugin for VehiclePlugin {
                 FixedUpdate,
                 (drive_vehicle, play_pending_hit_sfx)
                     .chain()
-                    .before(PhysicsSet::StepSimulation),
+                    .before(PhysicsSet::StepSimulation)
+                    .run_if(not_paused),
             )
             .add_systems(
                 Update,
                 (
                     camera_mode_input,
-                    soft_reset_vehicle,
-                    rescue_under_map,
+                    soft_reset_vehicle.run_if(not_paused),
+                    rescue_under_map.run_if(not_paused),
                     update_engine_audio,
-                    update_drive_camera,
+                    update_handbrake_audio,
+                    update_drive_camera.run_if(not_paused),
                     update_camera_mode_label,
                 )
                     .chain()
@@ -156,6 +165,9 @@ struct PendingHitSfx(Option<f32>);
 #[derive(Component)]
 struct EngineHum;
 
+#[derive(Component)]
+struct HandbrakeScrape;
+
 const ACCEL: f32 = 18.0;
 const BRAKE: f32 = 28.0;
 const DRAG: f32 = 2.5;
@@ -163,11 +175,11 @@ const MAX_SPEED: f32 = 28.0;
 const STEER_RATE: f32 = 2.2;
 /// Minimum center height (matches spawn / collider half-height).
 pub(crate) const CAR_CLEARANCE: f32 = 0.55;
-const SHAKE_DECAY: f32 = 1.6;
-const SHAKE_MAX_OFFSET: f32 = 0.55;
-const SHAKE_HIT: f32 = 0.45;
-/// Continuous road rumble at full speed (trauma floor before²). Was 0.22 — too twitchy.
-const SHAKE_RUMBLE: f32 = 0.09;
+const SHAKE_DECAY: f32 = 2.2;
+const SHAKE_MAX_OFFSET: f32 = 0.28;
+const SHAKE_HIT: f32 = 0.28;
+/// Continuous road rumble at full speed (trauma floor before²). Keep low — chase cam amplifies it.
+const SHAKE_RUMBLE: f32 = 0.035;
 const HIT_SFX_COOLDOWN_S: f32 = 0.28;
 const ENGINE_BASE_HZ: f32 = 78.0;
 /// Handbrake (Space): speed cap + steer boost for arcade slides.
@@ -175,6 +187,8 @@ const HANDBRAKE_FWD_CAP: f32 = MAX_SPEED * 0.52;
 const HANDBRAKE_REV_CAP: f32 = MAX_SPEED * 0.22;
 const HANDBRAKE_DECEL: f32 = 38.0;
 const HANDBRAKE_STEER: f32 = 1.85;
+const HANDBRAKE_SCRAPE_HZ: f32 = 160.0;
+const HANDBRAKE_SCRAPE_MIN_SPEED: f32 = 3.0;
 
 pub(crate) fn spawn_vehicle(
     mut commands: Commands,
@@ -275,12 +289,12 @@ fn setup_camera_mode_ui(mut commands: Commands, fonts: Res<crate::ui_font::UiFon
     ));
 }
 
-fn camera_mode_input(keys: Res<ButtonInput<KeyCode>>, mut mode: ResMut<CameraMode>) {
-    if !keys.just_pressed(KeyCode::KeyC) {
-        return;
+fn camera_mode_input(actions: Res<ActionState>, mut mode: ResMut<CameraMode>) {
+    if actions.just_pressed(GameAction::CycleCamFwd) {
+        *mode = mode.next();
+    } else if actions.just_pressed(GameAction::CycleCamBack) {
+        *mode = mode.prev();
     }
-    let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
-    *mode = if shift { mode.prev() } else { mode.next() };
 }
 
 fn setup_engine_audio(mut commands: Commands, mut pitches: ResMut<Assets<Pitch>>) {
@@ -293,8 +307,45 @@ fn setup_engine_audio(mut commands: Commands, mut pitches: ResMut<Assets<Pitch>>
     ));
 }
 
+fn setup_handbrake_audio(mut commands: Commands, mut pitches: ResMut<Assets<Pitch>>) {
+    let scrape = pitches.add(Pitch::new(
+        HANDBRAKE_SCRAPE_HZ,
+        Duration::from_secs_f32(0.35),
+    ));
+    commands.spawn((
+        HandbrakeScrape,
+        AudioPlayer(scrape),
+        PlaybackSettings::LOOP.with_volume(Volume::ZERO),
+        Name::new("HandbrakeScrape"),
+    ));
+}
+
+fn update_handbrake_audio(
+    actions: Res<ActionState>,
+    paused: Res<GamePaused>,
+    car: Query<&CarState, With<PlayerCar>>,
+    sink: Query<&AudioSink, With<HandbrakeScrape>>,
+) {
+    let Ok(state) = car.get_single() else {
+        return;
+    };
+    let Ok(sink) = sink.get_single() else {
+        return;
+    };
+    let active = !paused.0
+        && actions.pressed(GameAction::Handbrake)
+        && state.speed.abs() > HANDBRAKE_SCRAPE_MIN_SPEED;
+    let ratio = (state.speed.abs() / MAX_SPEED).clamp(0.0, 1.0);
+    if active {
+        sink.set_volume(0.06 + ratio * 0.12);
+        sink.set_speed(0.85 + ratio * 0.35);
+    } else {
+        sink.set_volume(0.0);
+    }
+}
+
 fn soft_reset_vehicle(
-    keys: Res<ButtonInput<KeyCode>>,
+    actions: Res<ActionState>,
     map: Res<MapDataResource>,
     stream: Option<Res<ProcStream>>,
     terrain: Res<TerrainSeed>,
@@ -309,7 +360,7 @@ fn soft_reset_vehicle(
         With<PlayerCar>,
     >,
 ) {
-    if !keys.just_pressed(KeyCode::KeyR) {
+    if !actions.just_pressed(GameAction::SoftReset) {
         return;
     }
     let Ok((mut pos, mut rotation, mut tf, mut state, mut lin_vel)) = q.get_single_mut() else {
@@ -356,7 +407,8 @@ fn roads_near(map: &MapData, stream: Option<&ProcStream>, origin: Vec2) -> Vec<V
 }
 
 fn update_engine_audio(
-    keys: Res<ButtonInput<KeyCode>>,
+    actions: Res<ActionState>,
+    paused: Res<GamePaused>,
     car: Query<&CarState, With<PlayerCar>>,
     sink: Query<&AudioSink, With<EngineHum>>,
 ) {
@@ -366,7 +418,11 @@ fn update_engine_audio(
     let Ok(sink) = sink.get_single() else {
         return;
     };
-    let throttle = if keys.pressed(KeyCode::KeyW) || keys.pressed(KeyCode::ArrowUp) {
+    if paused.0 {
+        sink.set_volume(0.0);
+        return;
+    }
+    let throttle = if actions.pressed(GameAction::Throttle) {
         1.0
     } else {
         0.0
@@ -395,7 +451,7 @@ fn play_pending_hit_sfx(
 
 fn drive_vehicle(
     time: Res<Time>,
-    keys: Res<ButtonInput<KeyCode>>,
+    actions: Res<ActionState>,
     collisions: Res<Collisions>,
     mut shake: ResMut<CameraShake>,
     mut hit_sfx: ResMut<HitSfxCooldown>,
@@ -408,24 +464,24 @@ fn drive_vehicle(
     let dt = time.delta_secs().max(1e-4);
     hit_sfx.0 = (hit_sfx.0 - dt).max(0.0);
 
-    let throttle = if keys.pressed(KeyCode::KeyW) || keys.pressed(KeyCode::ArrowUp) {
+    let throttle = if actions.pressed(GameAction::Throttle) {
         1.0
     } else {
         0.0
     };
-    let brake = if keys.pressed(KeyCode::KeyS) || keys.pressed(KeyCode::ArrowDown) {
+    let brake = if actions.pressed(GameAction::Brake) {
         1.0
     } else {
         0.0
     };
-    let steer = if keys.pressed(KeyCode::KeyA) || keys.pressed(KeyCode::ArrowLeft) {
+    let steer = if actions.pressed(GameAction::SteerLeft) {
         1.0
-    } else if keys.pressed(KeyCode::KeyD) || keys.pressed(KeyCode::ArrowRight) {
+    } else if actions.pressed(GameAction::SteerRight) {
         -1.0
     } else {
         0.0
     };
-    let handbrake = keys.pressed(KeyCode::Space);
+    let handbrake = actions.pressed(GameAction::Handbrake);
 
     state.speed += throttle * ACCEL * dt;
     state.speed -= brake * BRAKE * dt;
@@ -658,11 +714,11 @@ fn camera_shake_offset(elapsed: f32, trauma: f32) -> Vec3 {
     if amount < 1e-4 {
         return Vec3::ZERO;
     }
-    // Lower frequencies — high Hz sin products felt like vibration, not rumble.
-    let nx = (elapsed * 17.0).sin() * (elapsed * 9.3 + 1.3).cos();
-    let ny = (elapsed * 19.5 + 2.1).sin() * (elapsed * 11.1).cos();
-    let nz = (elapsed * 13.7 + 0.7).cos() * (elapsed * 8.4).sin();
-    Vec3::new(nx, ny * 0.55, nz) * amount
+    // Low frequencies — high Hz felt like vibration / nausea in chase cam.
+    let nx = (elapsed * 7.5).sin() * (elapsed * 4.1 + 1.3).cos();
+    let ny = (elapsed * 8.2 + 2.1).sin() * (elapsed * 5.0).cos();
+    let nz = (elapsed * 6.3 + 0.7).cos() * (elapsed * 3.8).sin();
+    Vec3::new(nx, ny * 0.4, nz) * amount
 }
 
 #[cfg(test)]

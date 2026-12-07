@@ -65,7 +65,7 @@ fn setup_hud(mut commands: Commands, fonts: Res<UiFonts>) {
 
     // Control strip — bottom left.
     commands.spawn((
-        Text::new("WASD · Space brake · R reset · C cam · M weather · N day/night"),
+        Text::new("WASD · Space brake · R reset · Esc pause · C cam · minimap click pin"),
         fonts.text(13.0),
         TextColor(Color::srgba(0.85, 0.88, 0.92, 0.72)),
         Node {

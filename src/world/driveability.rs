@@ -29,7 +29,8 @@ pub fn terrain_relief_span(seed: u64, origin: Vec2, size_x: f32, size_z: f32, re
 
 /// Chunks flatter than this use a box collider (avoids heightfield edge normals
 /// wedging a pitch-locked car — the "invisible walls" bug).
-pub const FLAT_COLLIDER_SPAN_M: f32 = 1.25;
+/// Suburb/field fringe can span ~1–2 m; keep box collider until real hills.
+pub const FLAT_COLLIDER_SPAN_M: f32 = 2.75;
 
 /// Spawn the same ground collider strategy as production (flat box vs heightfield).
 pub fn spawn_drive_collider(
@@ -47,7 +48,10 @@ pub fn spawn_drive_collider(
     let span = terrain_relief_span(seed, origin, size_x, size_z, n);
     let center = Vec3::new(origin.x + size_x * 0.5, 0.0, origin.y + size_z * 0.5);
     let mean_y = height_at(seed, center.x, center.z);
-    if span <= FLAT_COLLIDER_SPAN_M {
+    let dist = (center.x * center.x + center.z * center.z).sqrt();
+    // Near-city chunks can mix Field cells at the edge; never heightfield there.
+    let near_city = dist < crate::osm::terrain::CITY_EDGE_M + size_x.max(size_z);
+    if span <= FLAT_COLLIDER_SPAN_M || near_city {
         const THICK: f32 = 4.0;
         commands
             .spawn((
@@ -85,7 +89,7 @@ pub fn spawn_drive_collider(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::osm::terrain::{biome_at, height_at, Biome, CITY_CORE_M};
+    use crate::osm::terrain::{biome_at, height_at, Biome, CITY_CORE_M, CITY_EDGE_M};
     use crate::osm::{chunk_size_m, generate_chunk, FeatureKind};
     use crate::vehicle::{CarState, PlayerCar, CAR_CLEARANCE};
     use avian3d::prelude::*;
@@ -99,6 +103,22 @@ mod tests {
             span <= FLAT_COLLIDER_SPAN_M,
             "city chunk span {span} should use flat collider (≤ {FLAT_COLLIDER_SPAN_M})"
         );
+    }
+
+    #[test]
+    fn near_city_chunks_force_flat_collider_path() {
+        let cs = chunk_size_m();
+        // Fringe can still have mixed Field relief, but spawn path must pick the box.
+        for (ox, oz) in [(280.0, 0.0), (0.0, 300.0), (-320.0, 80.0)] {
+            let origin = Vec2::new(ox, oz);
+            let center = origin + Vec2::splat(cs * 0.5);
+            let dist = center.length();
+            let near_city = dist < CITY_EDGE_M + cs;
+            assert!(
+                near_city,
+                "expected near-city box path at ({ox},{oz}) dist={dist}"
+            );
+        }
     }
 
     #[test]

@@ -34,11 +34,11 @@ impl Biome {
     /// edges caused "invisible walls" on even mild city relief.
     pub fn relief_amp(self) -> f32 {
         match self {
-            Biome::Urban => 0.0,
-            Biome::Suburb => 1.2,
-            Biome::Field => 4.5,
-            Biome::Forest => 7.0,
-            Biome::Hills => 16.0,
+            // Urban + suburb stay flat — pitch-locked car + heightfield edges = invisible walls.
+            Biome::Urban | Biome::Suburb => 0.0,
+            Biome::Field => 3.5,
+            Biome::Forest => 5.5,
+            Biome::Hills => 14.0,
         }
     }
 }
@@ -76,10 +76,11 @@ pub fn height_at(seed: u64, x: f32, z: f32) -> f32 {
     let broad = value_noise(seed, x * 0.0025, z * 0.0025);
     let mid = value_noise(seed ^ 0xA11, x * 0.012, z * 0.012) * 0.45;
     let fine = value_noise(seed ^ 0xF1E, x * 0.04, z * 0.04) * 0.12;
-    // Flatten toward city core so downtown stays driveable.
+    // Flatten through city edge (+buffer) so fringe roads stay driveable.
     let dist = (x * x + z * z).sqrt();
-    let city_flat = (1.0 - (dist / CITY_EDGE_M).clamp(0.0, 1.0)).powi(2);
-    let damp = 1.0 - city_flat * 0.85;
+    let flat_r = CITY_EDGE_M + 120.0;
+    let city_flat = (1.0 - (dist / flat_r).clamp(0.0, 1.0)).powi(2);
+    let damp = 1.0 - city_flat * 0.95;
     (broad + mid + fine) * 0.5 * amp * damp
 }
 

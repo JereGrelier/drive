@@ -226,7 +226,8 @@ fn scatter_roadside_decor(
     let perp = Vec2::new(-dir.y, dir.x);
     let mut rng = Rng::new(mix(seed ^ 0xDEC0, i as u64, j as u64));
     let side = if rng.bool() { 1.0 } else { -1.0 };
-    let offset = road_width(highway) * 0.5 + 1.8;
+    // Keep furniture / bollard colliders clear of the driving ribbon.
+    let offset = road_width(highway) * 0.5 + 2.6;
 
     // Bollard pair near the start of the segment (junction feel).
     if rng.f32() < 0.35 {
@@ -290,6 +291,8 @@ fn push_verge_grass_poly(features: &mut Vec<MapFeature>, pts: &[Vec2], width: f3
         return;
     }
     let half = width * 0.5;
+    // Clear asphalt: blade jitter (~0.5 m) must not spill onto the ribbon.
+    let strip_gap = 1.15;
     let strip = 1.6;
     for side in [-1.0f32, 1.0] {
         let mut inner = Vec::with_capacity(trimmed.len());
@@ -301,8 +304,8 @@ fn push_verge_grass_poly(features: &mut Vec<MapFeature>, pts: &[Vec2], width: f3
                 (trimmed[i] - trimmed[i - 1]).normalize_or_zero()
             };
             let perp = Vec2::new(-dir.y, dir.x);
-            inner.push(trimmed[i] + perp * ((half + 0.35) * side));
-            outer.push(trimmed[i] + perp * ((half + strip) * side));
+            inner.push(trimmed[i] + perp * ((half + strip_gap) * side));
+            outer.push(trimmed[i] + perp * ((half + strip_gap + strip) * side));
         }
         let mut ring = inner;
         ring.extend(outer.into_iter().rev());
@@ -724,6 +727,7 @@ mod tests {
         push_verge_grass_poly(&mut feats, &[Vec2::ZERO, Vec2::new(70.0, 0.0)], width);
         assert_eq!(feats.len(), 2, "both verges");
         let pad_half = road_width("primary") * 1.25 * 0.5;
+        let asphalt_half = width * 0.5;
         for f in &feats {
             assert!(matches!(f.kind, FeatureKind::Green { density: 0.0 }));
             for p in &f.points {
@@ -734,6 +738,11 @@ mod tests {
                 assert!(
                     p.x <= 70.0 - pad_half + 0.05,
                     "verge enters end junction: {p:?} pad_half={pad_half}"
+                );
+                // Lateral clear of asphalt (blade jitter budget ~0.5 m).
+                assert!(
+                    p.y.abs() >= asphalt_half + 0.9,
+                    "verge spills onto asphalt: {p:?} asphalt_half={asphalt_half}"
                 );
             }
         }
